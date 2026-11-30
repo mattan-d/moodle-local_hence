@@ -1,6 +1,6 @@
 # Hence
 
-Hence is the trust layer for human capability. This local plugin reads the facts Moodle already holds — submitted assignments and recorded grades — and sends new facts to Hence.
+Hence is the trust layer for human capability. This local plugin reads the facts Moodle already holds — submissions, grades, completions, and finished quizzes — and sends new facts to Hence.
 
 The scheduled task **Send new facts to Hence** runs once every 4 hours by default, at minute 0 of 00:00, 04:00, 08:00, 12:00, 16:00 and 20:00. A manager can change that under Site administration > Server > Scheduled tasks. Moodle cron still has to run often enough to pick the task up.
 
@@ -27,7 +27,12 @@ Each run sends at most 1,500 facts Hence has not accepted yet, 100 per request. 
 A fact is one of:
 
 - `AssignmentSubmitted` — the latest submitted attempt on an assignment
-- `GradeRecorded` — a final grade on an activity or a manual grade item
+- `GradeRecorded` — a mark on an activity, a manual item, a category, or the course total. A raw mark counts when Moodle has not written the final mark yet
+- `ActivityCompleted` — an activity marked complete
+- `CourseCompleted` — a course marked complete
+- `QuizFinished` — a finished quiz attempt that is not a preview
+
+One run keeps room for every kind, so a long queue of submissions does not block the others.
 
 Hence does not receive the person's name, email, or Moodle user id. Each user gets one Hence id when the account is created, and that id never changes. It looks like `HNC-7K3M-9Q2P-4X8N-6B2D`. The link between the Moodle user and the Hence id stays in Moodle. A manager can turn on a user-menu link to that id under Hence settings. It is off by default.
 

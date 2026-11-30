@@ -114,16 +114,45 @@ class sender {
         global $DB;
 
         $known = $DB->get_records_menu('local_hence_sent', null, '', 'factid, occurred');
-        $pending = [];
-        $limit = self::MAX_PER_RUN + 1;
+        // Submissions are yielded first. A plain cap would send only those and never
+        // reach grades, completions, or quizzes on a large site.
+        $reserve = max(1, intdiv(self::MAX_PER_RUN, collector::kind_count()));
+        $buckets = [];
+        $extra = [];
+        $more = false;
         foreach (collector::each_fact() as $fact) {
             $id = (string) $fact['id'];
-            if (!array_key_exists($id, $known) || (int) $known[$id] !== (int) $fact['occurred']) {
-                $pending[] = $fact;
-                if (count($pending) >= $limit) {
-                    break;
-                }
+            if (array_key_exists($id, $known) && (int) $known[$id] === (int) $fact['occurred']) {
+                continue;
             }
+            $kind = (string) ($fact['kind'] ?? '');
+            if (count($buckets[$kind] ?? []) < $reserve) {
+                $buckets[$kind][] = $fact;
+                continue;
+            }
+            if (count($extra) < self::MAX_PER_RUN) {
+                $extra[] = $fact;
+                continue;
+            }
+            $more = true;
+        }
+        $pending = [];
+        foreach ($buckets as $items) {
+            foreach ($items as $fact) {
+                $pending[] = $fact;
+            }
+        }
+        if (count($pending) < self::MAX_PER_RUN) {
+            $room = self::MAX_PER_RUN - count($pending);
+            $pending = array_merge($pending, array_slice($extra, 0, $room));
+            if (count($extra) > $room) {
+                $more = true;
+            }
+        } else if ($extra || $more) {
+            $more = true;
+        }
+        if ($more && count($pending) === self::MAX_PER_RUN) {
+            $pending[] = ['id' => '', 'occurred' => 0];
         }
         return $pending;
     }
@@ -182,9 +211,9 @@ class sender {
                 'course' => self::clip((string) ($fact['source'] ?? '')),
                 'signal' => self::clip((string) ($fact['signal'] ?? '')),
             ];
-            if (($fact['kind'] ?? '') === 'grade') {
+            if (isset($fact['grade'])) {
                 $metadata['grade'] = $fact['grade'];
-                $metadata['max'] = $fact['max'];
+                $metadata['max'] = $fact['max'] ?? null;
             }
             $evidence[] = [
                 'id' => $fact['id'],
