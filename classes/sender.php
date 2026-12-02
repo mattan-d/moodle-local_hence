@@ -120,21 +120,32 @@ class sender {
         $buckets = [];
         $extra = [];
         $more = false;
-        foreach (collector::each_fact() as $fact) {
-            $id = (string) $fact['id'];
-            if (array_key_exists($id, $known) && (int) $known[$id] === (int) $fact['occurred']) {
-                continue;
+        $seen = 0;
+        foreach (['submission', 'grade', 'completion', 'coursecompletion', 'quiz'] as $kind) {
+            if (function_exists('mtrace')) {
+                mtrace('Hence reading ' . $kind);
             }
-            $kind = (string) ($fact['kind'] ?? '');
-            if (count($buckets[$kind] ?? []) < $reserve) {
-                $buckets[$kind][] = $fact;
-                continue;
+            foreach (collector::each_kind($kind) as $fact) {
+                $seen++;
+                if ($seen % 5000 === 0 && function_exists('mtrace')) {
+                    mtrace('Hence scanned ' . $seen . ' ' . $kind . ' facts');
+                }
+                $id = (string) $fact['id'];
+                if (array_key_exists($id, $known) && (int) $known[$id] === (int) $fact['occurred']) {
+                    continue;
+                }
+                $factkind = (string) ($fact['kind'] ?? $kind);
+                if (count($buckets[$factkind] ?? []) < $reserve) {
+                    $buckets[$factkind][] = $fact;
+                    continue;
+                }
+                if (count($extra) < self::MAX_PER_RUN) {
+                    $extra[] = $fact;
+                    continue;
+                }
+                $more = true;
+                break;
             }
-            if (count($extra) < self::MAX_PER_RUN) {
-                $extra[] = $fact;
-                continue;
-            }
-            $more = true;
         }
         $pending = [];
         foreach ($buckets as $items) {

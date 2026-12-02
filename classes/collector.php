@@ -186,11 +186,37 @@ class collector {
      * @return \Generator<int,array<string,mixed>>
      */
     public static function each_fact(): \Generator {
-        yield from self::yield_rows(self::submission_set(''), [self::class, 'submission_fact']);
-        yield from self::yield_rows(self::grade_set(''), [self::class, 'grade_fact']);
-        yield from self::yield_rows(self::completion_set(''), [self::class, 'completion_fact']);
-        yield from self::yield_rows(self::course_set(''), [self::class, 'course_fact']);
-        yield from self::yield_rows(self::quiz_set(''), [self::class, 'quiz_fact']);
+        foreach (['submission', 'grade', 'completion', 'coursecompletion', 'quiz'] as $kind) {
+            yield from self::each_kind($kind);
+        }
+    }
+
+    /**
+     * One kind of fact, so a send can stop that kind without reading the rest of it.
+     *
+     * @param string $kind
+     * @return \Generator<int,array<string,mixed>>
+     */
+    public static function each_kind(string $kind): \Generator {
+        if ($kind === 'submission') {
+            yield from self::yield_rows(self::submission_set(''), [self::class, 'submission_fact']);
+            return;
+        }
+        if ($kind === 'grade') {
+            yield from self::yield_rows(self::grade_set(''), [self::class, 'grade_fact']);
+            return;
+        }
+        if ($kind === 'completion') {
+            yield from self::yield_rows(self::completion_set(''), [self::class, 'completion_fact']);
+            return;
+        }
+        if ($kind === 'coursecompletion') {
+            yield from self::yield_rows(self::course_set(''), [self::class, 'course_fact']);
+            return;
+        }
+        if ($kind === 'quiz') {
+            yield from self::yield_rows(self::quiz_set(''), [self::class, 'quiz_fact']);
+        }
     }
 
     /**
