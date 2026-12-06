@@ -108,35 +108,62 @@ class collector {
     }
 
     /**
-     * People who already have at least one fact.
+     * How many people already have at least one fact.
      *
-     * @return array<int,array<string,mixed>>
+     * @return int
      */
-    public static function people(): array {
+    public static function people_total(): int {
         global $DB;
 
-        $records = $DB->get_records_sql(
-            "SELECT u.id, u.firstname, u.lastname, u.email, u.idnumber
+        return (int) $DB->count_records_sql(
+            "SELECT COUNT(1)
                FROM {user} u
               WHERE u.deleted = 0
-                AND " . self::person_has_facts_sql('u.id') . "
-           ORDER BY u.lastname ASC, u.firstname ASC, u.id ASC"
+                AND " . self::person_has_facts_sql('u.id')
         );
+    }
+
+    /**
+     * One page of people who already have at least one fact, busiest first.
+     *
+     * The fact count is calculated in SQL. Name fields come from
+     * \core_user\fields::for_name() so fullname() does not debug on a partial user.
+     *
+     * @param int $page Zero-based page.
+     * @param int $perpage
+     * @return array<int,array<string,mixed>>
+     */
+    public static function people(int $page = 0, int $perpage = 40): array {
+        global $DB;
+
+        if ($page < 0) {
+            $page = 0;
+        }
+        if ($perpage < 1) {
+            $perpage = 40;
+        }
+        $userfields = \core_user\fields::for_name()->including('email', 'idnumber')->get_sql('u');
+        $selects = ltrim($userfields->selects, " \t\n\r,");
+        $count = self::fact_count_sql('u.id');
+        $sql = "SELECT {$selects},
+                       ({$count}) AS facts
+                  FROM {user} u
+                       {$userfields->joins}
+                 WHERE u.deleted = 0
+                   AND " . self::person_has_facts_sql('u.id') . "
+              ORDER BY {$count} DESC, u.lastname ASC, u.firstname ASC, u.id ASC";
+        $records = $DB->get_records_sql($sql, $userfields->params, $page * $perpage, $perpage);
 
         $people = [];
         foreach ($records as $user) {
-            $facts = self::facts_for((int) $user->id);
             $people[] = [
                 'id' => (int) $user->id,
                 'fullname' => fullname($user),
-                'email' => (string) $user->email,
-                'idnumber' => (string) $user->idnumber,
-                'facts' => count($facts),
+                'email' => (string) ($user->email ?? ''),
+                'idnumber' => (string) ($user->idnumber ?? ''),
+                'facts' => (int) $user->facts,
             ];
         }
-        usort($people, static function (array $a, array $b): int {
-            return [$b['facts'], $a['fullname']] <=> [$a['facts'], $b['fullname']];
-        });
         return $people;
     }
 
@@ -217,6 +244,46 @@ class collector {
         if ($kind === 'quiz') {
             yield from self::yield_rows(self::quiz_set(''), [self::class, 'quiz_fact']);
         }
+    }
+
+    /**
+     * SQL expression: how many facts this plugin would send for one user.
+     *
+     * @param string $useridcolumn
+     * @return string
+     */
+    private static function fact_count_sql(string $useridcolumn): string {
+        global $DB;
+
+        $parts = [
+            "(SELECT COUNT(1)
+                FROM {assign_submission} s
+               WHERE s.userid = {$useridcolumn}
+                 AND s.status = 'submitted'
+                 AND s.latest = 1)",
+            "(SELECT COUNT(1)
+                FROM {grade_grades} gg
+                JOIN {grade_items} gi ON gi.id = gg.itemid
+               WHERE gg.userid = {$useridcolumn}
+                 AND " . self::grade_where() . ")",
+            "(SELECT COUNT(1)
+                FROM {course_modules_completion} cmc
+               WHERE cmc.userid = {$useridcolumn}
+                 AND cmc.completionstate > 0)",
+            "(SELECT COUNT(1)
+                FROM {course_completions} cc
+               WHERE cc.userid = {$useridcolumn}
+                 AND cc.timecompleted > 0)",
+        ];
+        if ($DB->get_manager()->table_exists('quiz_attempts')) {
+            $parts[] = "(SELECT COUNT(1)
+                FROM {quiz_attempts} qa
+               WHERE qa.userid = {$useridcolumn}
+                 AND qa.state = 'finished'
+                 AND qa.preview = 0
+                 AND qa.timefinish > 0)";
+        }
+        return implode(' + ', $parts);
     }
 
     /**

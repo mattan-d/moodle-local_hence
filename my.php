@@ -45,7 +45,6 @@ $PAGE->set_url($url);
 $PAGE->set_pagelayout('standard');
 $PAGE->set_title(get_string('myid', 'local_hence'));
 $PAGE->set_heading(get_string('myid', 'local_hence'));
-$PAGE->requires->css(new moodle_url('/local/hence/styles.css'));
 
 $publicid = person::public_id($userid);
 
