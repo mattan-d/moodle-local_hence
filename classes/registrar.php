@@ -59,8 +59,8 @@ class registrar {
         $domain = self::domain();
         $secret = trim((string) get_config('local_hence', 'secret'));
         $saved = trim((string) get_config('local_hence', 'domain'));
-        if ($domain === '') {
-            return '';
+        if ($domain === '' || !sender::enabled() || sender::endpoint() === '') {
+            return $secret !== '' && $saved === $domain ? $secret : '';
         }
         if ($secret !== '' && $saved === $domain) {
             return $secret;
@@ -92,7 +92,7 @@ class registrar {
 
         $endpoint = self::register_endpoint();
         $payload = json_encode(['domain' => $domain], JSON_UNESCAPED_SLASHES);
-        if ($payload === false) {
+        if ($endpoint === '' || $payload === false) {
             set_config('register_error', 'encode', 'local_hence');
             return '';
         }
@@ -140,9 +140,17 @@ class registrar {
      */
     public static function register_endpoint(): string {
         $endpoint = sender::endpoint();
+        if ($endpoint === '') {
+            return '';
+        }
         if (str_ends_with($endpoint, '/api/evidence')) {
             return substr($endpoint, 0, -strlen('evidence')) . 'register';
         }
-        return 'https://hence.today/api/register';
+        $parts = parse_url($endpoint);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return '';
+        }
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        return $parts['scheme'] . '://' . $parts['host'] . $port . '/api/register';
     }
 }

@@ -34,7 +34,6 @@ if ($hassiteconfig) {
     $settings = new admin_settingpage('local_hence_settings', get_string('settings', 'local_hence'));
     if ($ADMIN->fulltree) {
         $domain = \local_hence\registrar::domain();
-        \local_hence\registrar::ensure();
         $settings->add(new admin_setting_heading(
             'local_hence/domainid',
             $domain !== '' ? $domain : get_string('domain', 'local_hence'),
@@ -45,7 +44,13 @@ if ($hassiteconfig) {
             get_string('scheduleheading', 'local_hence'),
             get_string('schedule_desc', 'local_hence')
         ));
-        $settings->add(new admin_setting_configtext(
+        $settings->add(new \local_hence\admin_setting_enabled(
+            'local_hence/enabled',
+            get_string('enabled', 'local_hence'),
+            get_string('enabled_desc', 'local_hence'),
+            0
+        ));
+        $settings->add(new \local_hence\admin_setting_endpoint(
             'local_hence/endpoint',
             get_string('endpoint', 'local_hence'),
             get_string('endpoint_desc', 'local_hence'),

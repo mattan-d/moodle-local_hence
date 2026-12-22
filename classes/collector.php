@@ -52,11 +52,17 @@ class collector {
     public static function summary(): array {
         global $DB;
 
-        $submissions = $DB->count_records('assign_submission', ['status' => 'submitted', 'latest' => 1]);
+        $submissions = $DB->count_records_sql(
+            "SELECT COUNT(1)
+               FROM {assign_submission} s
+               JOIN {user} u ON u.id = s.userid AND u.deleted = 0
+              WHERE s.status = 'submitted' AND s.latest = 1"
+        );
         $grades = $DB->count_records_sql(
             "SELECT COUNT(1)
                FROM {grade_grades} gg
                JOIN {grade_items} gi ON gi.id = gg.itemid
+               JOIN {user} u ON u.id = gg.userid AND u.deleted = 0
               WHERE " . self::grade_where()
         );
 
@@ -72,30 +78,49 @@ class collector {
                 SELECT a.course AS courseid
                   FROM {assign_submission} s
                   JOIN {assign} a ON a.id = s.assignment
+                  JOIN {user} u ON u.id = s.userid AND u.deleted = 0
                  WHERE s.status = 'submitted' AND s.latest = 1
                  UNION
                 SELECT gi.courseid AS courseid
                   FROM {grade_grades} gg
                   JOIN {grade_items} gi ON gi.id = gg.itemid
+                  JOIN {user} u ON u.id = gg.userid AND u.deleted = 0
                  WHERE " . self::grade_where() . "
                    AND gi.courseid > 0
                  UNION
                 SELECT cm.course AS courseid
                   FROM {course_modules_completion} cmc
                   JOIN {course_modules} cm ON cm.id = cmc.coursemoduleid
+                  JOIN {user} u ON u.id = cmc.userid AND u.deleted = 0
                  WHERE cmc.completionstate > 0
                  UNION
                 SELECT cc.course AS courseid
                   FROM {course_completions} cc
+                  JOIN {user} u ON u.id = cc.userid AND u.deleted = 0
                  WHERE cc.timecompleted > 0
             ) sources"
         );
 
-        $completions = $DB->count_records_select('course_modules_completion', 'completionstate > 0');
-        $finishedcourses = $DB->count_records_select('course_completions', 'timecompleted > 0');
+        $completions = $DB->count_records_sql(
+            "SELECT COUNT(1)
+               FROM {course_modules_completion} cmc
+               JOIN {user} u ON u.id = cmc.userid AND u.deleted = 0
+              WHERE cmc.completionstate > 0"
+        );
+        $finishedcourses = $DB->count_records_sql(
+            "SELECT COUNT(1)
+               FROM {course_completions} cc
+               JOIN {user} u ON u.id = cc.userid AND u.deleted = 0
+              WHERE cc.timecompleted > 0"
+        );
         $quizzes = 0;
         if ($DB->get_manager()->table_exists('quiz_attempts')) {
-            $quizzes = $DB->count_records_select('quiz_attempts', "state = 'finished' AND preview = 0 AND timefinish > 0");
+            $quizzes = $DB->count_records_sql(
+                "SELECT COUNT(1)
+                   FROM {quiz_attempts} qa
+                   JOIN {user} u ON u.id = qa.userid AND u.deleted = 0
+                  WHERE qa.state = 'finished' AND qa.preview = 0 AND qa.timefinish > 0"
+            );
         }
 
         return [
@@ -142,10 +167,10 @@ class collector {
         if ($perpage < 1) {
             $perpage = 40;
         }
-        $userfields = \core_user\fields::for_name()->including('email', 'idnumber')->get_sql('u');
+        $userfields = \core_user\fields::for_name()->including('email', 'idnumber')->excluding('id')->get_sql('u');
         $selects = ltrim($userfields->selects, " \t\n\r,");
         $count = self::fact_count_sql('u.id');
-        $sql = "SELECT {$selects},
+        $sql = "SELECT u.id, {$selects},
                        ({$count}) AS facts
                   FROM {user} u
                        {$userfields->joins}
@@ -258,32 +283,140 @@ class collector {
         $parts = [
             "(SELECT COUNT(1)
                 FROM {assign_submission} s
+                JOIN {user} uf ON uf.id = s.userid AND uf.deleted = 0
                WHERE s.userid = {$useridcolumn}
                  AND s.status = 'submitted'
                  AND s.latest = 1)",
             "(SELECT COUNT(1)
                 FROM {grade_grades} gg
                 JOIN {grade_items} gi ON gi.id = gg.itemid
+                JOIN {user} uf ON uf.id = gg.userid AND uf.deleted = 0
                WHERE gg.userid = {$useridcolumn}
                  AND " . self::grade_where() . ")",
             "(SELECT COUNT(1)
                 FROM {course_modules_completion} cmc
+                JOIN {user} uf ON uf.id = cmc.userid AND uf.deleted = 0
                WHERE cmc.userid = {$useridcolumn}
                  AND cmc.completionstate > 0)",
             "(SELECT COUNT(1)
                 FROM {course_completions} cc
+                JOIN {user} uf ON uf.id = cc.userid AND uf.deleted = 0
                WHERE cc.userid = {$useridcolumn}
                  AND cc.timecompleted > 0)",
         ];
         if ($DB->get_manager()->table_exists('quiz_attempts')) {
             $parts[] = "(SELECT COUNT(1)
                 FROM {quiz_attempts} qa
+                JOIN {user} uf ON uf.id = qa.userid AND uf.deleted = 0
                WHERE qa.userid = {$useridcolumn}
                  AND qa.state = 'finished'
                  AND qa.preview = 0
                  AND qa.timefinish > 0)";
         }
         return implode(' + ', $parts);
+    }
+
+    /**
+     * Pending facts of one kind that Hence has not accepted, or whose time changed.
+     *
+     * The database finds those rows. This does not load the sent table or the rest of the history.
+     *
+     * @param string $kind
+     * @param int $limit
+     * @return array<int,array<string,mixed>>
+     */
+    public static function pending_kind(string $kind, int $limit): array {
+        global $DB;
+
+        if ($limit < 1) {
+            return [];
+        }
+        $maps = [
+            'submission' => [self::submission_sql('', true), 'submission_fact', 's.timemodified DESC, s.id ASC'],
+            'grade' => [self::grade_sql('', true), 'grade_fact', 'gg.timemodified DESC, gg.id ASC'],
+            'completion' => [self::completion_sql('', true), 'completion_fact', 'cmc.timemodified DESC, cmc.id ASC'],
+            'coursecompletion' => [self::course_sql('', true), 'course_fact', 'cc.timecompleted DESC, cc.id ASC'],
+            'quiz' => [self::quiz_sql('', true), 'quiz_fact', 'qa.timefinish DESC, qa.id ASC'],
+        ];
+        if (!isset($maps[$kind])) {
+            return [];
+        }
+        [$sql, $map, $order] = $maps[$kind];
+        if ($sql === '') {
+            return [];
+        }
+        $records = $DB->get_records_sql($sql . ' ORDER BY ' . $order, null, 0, $limit);
+        $facts = [];
+        foreach ($records as $row) {
+            $facts[] = self::{$map}($row);
+        }
+        return $facts;
+    }
+
+    /**
+     * Fact ids that belong to one Moodle user, including a user who was deleted.
+     *
+     * @param int $userid
+     * @return array<int,string>
+     */
+    public static function factids_for_user(int $userid): array {
+        global $DB;
+
+        $ids = [];
+        foreach ($DB->get_fieldset_select('assign_submission', 'id', 'userid = :userid', ['userid' => $userid]) as $id) {
+            $ids[] = 'submission-' . $id;
+        }
+        foreach ($DB->get_fieldset_select('grade_grades', 'id', 'userid = :userid', ['userid' => $userid]) as $id) {
+            $ids[] = 'grade-' . $id;
+        }
+        foreach ($DB->get_fieldset_select('course_modules_completion', 'id', 'userid = :userid', ['userid' => $userid]) as $id) {
+            $ids[] = 'completion-' . $id;
+        }
+        foreach ($DB->get_fieldset_select('course_completions', 'id', 'userid = :userid', ['userid' => $userid]) as $id) {
+            $ids[] = 'coursecomplete-' . $id;
+        }
+        if ($DB->get_manager()->table_exists('quiz_attempts')) {
+            foreach ($DB->get_fieldset_select('quiz_attempts', 'id', 'userid = :userid', ['userid' => $userid]) as $id) {
+                $ids[] = 'quizattempt-' . $id;
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * Users who still have a fact id in local_hence_sent.
+     *
+     * @return array<int,int>
+     */
+    public static function userids_with_sent_facts(): array {
+        global $DB;
+
+        $userids = [];
+        $sqls = [
+            "SELECT DISTINCT s.userid
+               FROM {local_hence_sent} hs
+               JOIN {assign_submission} s ON hs.factid = " . $DB->sql_concat("'submission-'", 's.id'),
+            "SELECT DISTINCT gg.userid
+               FROM {local_hence_sent} hs
+               JOIN {grade_grades} gg ON hs.factid = " . $DB->sql_concat("'grade-'", 'gg.id'),
+            "SELECT DISTINCT cmc.userid
+               FROM {local_hence_sent} hs
+               JOIN {course_modules_completion} cmc ON hs.factid = " . $DB->sql_concat("'completion-'", 'cmc.id'),
+            "SELECT DISTINCT cc.userid
+               FROM {local_hence_sent} hs
+               JOIN {course_completions} cc ON hs.factid = " . $DB->sql_concat("'coursecomplete-'", 'cc.id'),
+        ];
+        if ($DB->get_manager()->table_exists('quiz_attempts')) {
+            $sqls[] = "SELECT DISTINCT qa.userid
+               FROM {local_hence_sent} hs
+               JOIN {quiz_attempts} qa ON hs.factid = " . $DB->sql_concat("'quizattempt-'", 'qa.id');
+        }
+        foreach ($sqls as $sql) {
+            foreach ($DB->get_fieldset_sql($sql) as $userid) {
+                $userids[(int) $userid] = (int) $userid;
+            }
+        }
+        return array_values($userids);
     }
 
     /**
@@ -299,6 +432,7 @@ class collector {
             "EXISTS (
                 SELECT 1
                   FROM {assign_submission} s
+                  JOIN {user} uf ON uf.id = s.userid AND uf.deleted = 0
                  WHERE s.userid = {$useridcolumn}
                    AND s.status = 'submitted'
                    AND s.latest = 1
@@ -307,18 +441,21 @@ class collector {
                 SELECT 1
                   FROM {grade_grades} gg
                   JOIN {grade_items} gi ON gi.id = gg.itemid
+                  JOIN {user} uf ON uf.id = gg.userid AND uf.deleted = 0
                  WHERE gg.userid = {$useridcolumn}
                    AND " . self::grade_where() . "
             )",
             "EXISTS (
                 SELECT 1
                   FROM {course_modules_completion} cmc
+                  JOIN {user} uf ON uf.id = cmc.userid AND uf.deleted = 0
                  WHERE cmc.userid = {$useridcolumn}
                    AND cmc.completionstate > 0
             )",
             "EXISTS (
                 SELECT 1
                   FROM {course_completions} cc
+                  JOIN {user} uf ON uf.id = cc.userid AND uf.deleted = 0
                  WHERE cc.userid = {$useridcolumn}
                    AND cc.timecompleted > 0
             )",
@@ -327,6 +464,7 @@ class collector {
             $parts[] = "EXISTS (
                 SELECT 1
                   FROM {quiz_attempts} qa
+                  JOIN {user} uf ON uf.id = qa.userid AND uf.deleted = 0
                  WHERE qa.userid = {$useridcolumn}
                    AND qa.state = 'finished'
                    AND qa.preview = 0
@@ -482,88 +620,135 @@ class collector {
 
     /**
      * @param string $where
+     * @param bool $unsent Only facts that are new or whose time changed.
      * @return string
      */
-    private static function submission_sql(string $where): string {
+    private static function submission_sql(string $where, bool $unsent = false): string {
         $filter = "s.status = 'submitted' AND s.latest = 1";
         if ($where !== '') {
             $filter = $where . ' AND ' . $filter;
         }
+        [$join, $pending] = self::unsent_sql('submission', 's.id', 's.timemodified', $unsent);
         return "SELECT s.id, s.userid, s.timemodified, a.name AS assignment, c.id AS courseid, c.fullname AS course
                   FROM {assign_submission} s
                   JOIN {assign} a ON a.id = s.assignment
                   JOIN {course} c ON c.id = a.course
-                 WHERE {$filter}";
+                  JOIN {user} u ON u.id = s.userid AND u.deleted = 0
+                  {$join}
+                 WHERE {$filter}{$pending}";
     }
 
     /**
      * @param string $where
+     * @param bool $unsent Only facts that are new or whose time changed.
      * @return string
      */
-    private static function grade_sql(string $where): string {
+    private static function grade_sql(string $where, bool $unsent = false): string {
         $filter = self::grade_where();
         if ($where !== '') {
             $filter = $where . ' AND ' . $filter;
         }
+        [$join, $pending] = self::unsent_sql('grade', 'gg.id', 'gg.timemodified', $unsent);
         return "SELECT gg.id, gg.userid, COALESCE(gg.finalgrade, gg.rawgrade) AS gradevalue, gg.timemodified,
                        gi.itemname, gi.grademax, gi.itemmodule, gi.itemtype,
                        c.id AS courseid, c.fullname AS course
                   FROM {grade_grades} gg
                   JOIN {grade_items} gi ON gi.id = gg.itemid
+                  JOIN {user} u ON u.id = gg.userid AND u.deleted = 0
              LEFT JOIN {course} c ON c.id = gi.courseid
-                 WHERE {$filter}";
+                  {$join}
+                 WHERE {$filter}{$pending}";
     }
 
     /**
      * @param string $where
+     * @param bool $unsent Only facts that are new or whose time changed.
      * @return string
      */
-    private static function completion_sql(string $where): string {
+    private static function completion_sql(string $where, bool $unsent = false): string {
         [$joins, $signal] = self::activity_name_sql();
         $filter = 'cmc.completionstate > 0';
         if ($where !== '') {
             $filter = $where . ' AND ' . $filter;
         }
+        [$join, $pending] = self::unsent_sql('completion', 'cmc.id', 'cmc.timemodified', $unsent);
         return "SELECT cmc.id, cmc.userid, cmc.timemodified, {$signal} AS activity,
                        c.id AS courseid, c.fullname AS course
                   FROM {course_modules_completion} cmc
                   JOIN {course_modules} cm ON cm.id = cmc.coursemoduleid
                   JOIN {modules} m ON m.id = cm.module
                   JOIN {course} c ON c.id = cm.course
+                  JOIN {user} u ON u.id = cmc.userid AND u.deleted = 0
                   {$joins}
-                 WHERE {$filter}";
+                  {$join}
+                 WHERE {$filter}{$pending}";
     }
 
     /**
      * @param string $where
+     * @param bool $unsent Only facts that are new or whose time changed.
      * @return string
      */
-    private static function course_sql(string $where): string {
+    private static function course_sql(string $where, bool $unsent = false): string {
         $filter = 'cc.timecompleted > 0';
         if ($where !== '') {
             $filter = $where . ' AND ' . $filter;
         }
+        [$join, $pending] = self::unsent_sql('coursecomplete', 'cc.id', 'cc.timecompleted', $unsent);
         return "SELECT cc.id, cc.userid, cc.timecompleted, c.id AS courseid, c.fullname AS course
                   FROM {course_completions} cc
                   JOIN {course} c ON c.id = cc.course
-                 WHERE {$filter}";
+                  JOIN {user} u ON u.id = cc.userid AND u.deleted = 0
+                  {$join}
+                 WHERE {$filter}{$pending}";
     }
 
     /**
      * @param string $where
+     * @param bool $unsent Only facts that are new or whose time changed.
      * @return string
      */
-    private static function quiz_sql(string $where): string {
+    private static function quiz_sql(string $where, bool $unsent = false): string {
+        global $DB;
+
+        if (!$DB->get_manager()->table_exists('quiz_attempts')) {
+            return '';
+        }
         $filter = "qa.state = 'finished' AND qa.preview = 0 AND qa.timefinish > 0";
         if ($where !== '') {
             $filter = $where . ' AND ' . $filter;
         }
+        [$join, $pending] = self::unsent_sql('quizattempt', 'qa.id', 'qa.timefinish', $unsent);
         return "SELECT qa.id, qa.userid, qa.timefinish, qa.sumgrades, q.name AS quiz, q.sumgrades AS quizmax,
                        c.id AS courseid, c.fullname AS course
                   FROM {quiz_attempts} qa
                   JOIN {quiz} q ON q.id = qa.quiz
                   JOIN {course} c ON c.id = q.course
-                 WHERE {$filter}";
+                  JOIN {user} u ON u.id = qa.userid AND u.deleted = 0
+                  {$join}
+                 WHERE {$filter}{$pending}";
+    }
+
+    /**
+     * Join and filter for facts Hence has not accepted, or whose Moodle time changed.
+     *
+     * @param string $prefix
+     * @param string $idcolumn
+     * @param string $timecolumn
+     * @param bool $unsent
+     * @return array{0:string,1:string}
+     */
+    private static function unsent_sql(string $prefix, string $idcolumn, string $timecolumn, bool $unsent): array {
+        global $DB;
+
+        if (!$unsent) {
+            return ['', ''];
+        }
+        $factid = $DB->sql_concat("'" . $prefix . "-'", $idcolumn);
+        return [
+            " LEFT JOIN {local_hence_sent} hs ON hs.factid = {$factid}",
+            " AND (hs.id IS NULL OR hs.occurred <> {$timecolumn})",
+        ];
     }
 
     /**

@@ -47,6 +47,14 @@ class send_evidence extends \core\task\scheduled_task {
      */
     public function execute(): void {
         $result = sender::send();
+        if ($result['error'] === 'disabled') {
+            mtrace('Sending facts to Hence is off.');
+            return;
+        }
+        if ($result['error'] === 'noendpoint') {
+            mtrace('Hence address is empty, so nothing was sent.');
+            return;
+        }
         if ($result['error'] === 'notconfigured') {
             $domain = \local_hence\registrar::domain();
             $why = trim((string) get_config('local_hence', 'register_error'));

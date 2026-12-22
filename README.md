@@ -1,6 +1,6 @@
 # Hence
 
-Hence is the trust layer for human capability. This local plugin reads the facts Moodle already holds — submissions, grades, completions, and finished quizzes — and sends new facts to Hence.
+Hence is the trust layer for human capability. This local plugin reads the facts Moodle already holds — submissions, grades, completions, and finished quizzes — and sends new facts to Hence after an administrator turns sending on.
 
 The scheduled task **Send new facts to Hence** runs once every 4 hours by default, at minute 0 of 00:00, 04:00, 08:00, 12:00, 16:00 and 20:00. A manager can change that under Site administration > Server > Scheduled tasks. Moodle cron still has to run often enough to pick the task up.
 
@@ -8,21 +8,22 @@ The scheduled task **Send new facts to Hence** runs once every 4 hours by defaul
 
 - Moodle 4.5 or later
 - GNU GPL v3 or later
-- A Hence endpoint and the same shared secret on both sides
+- A Hence endpoint. The site is registered, and a shared secret is saved, only after sending is turned on
 
 ## Installation
 
 1. Place this folder at `local/hence` (the repository root is the plugin root).
 2. Visit Site administration > Notifications and install **Hence**.
 3. Open Site administration > Plugins > Local plugins > Hence settings.
-4. The **Hence address** is already `https://hence.today/api/evidence`. Change it only if this site should send facts somewhere else.
-5. On install, the plugin asks Hence for a sending secret for this site's domain and saves it. Do not commit that secret.
+4. **Send facts to Hence** is off. Turn it on only when this site should send facts.
+5. The **Hence address** is already `https://hence.today/api/evidence`. Change it only if this site should send facts somewhere else. Leave it empty to send nothing.
+6. Saving the setting with sending on asks Hence for a sending secret for this site's domain and saves it. Do not commit that secret.
 
-Until Hence has issued the secret, the task records that it is not configured and does not mark any fact as sent. An empty address still posts to `https://hence.today/api/evidence`.
+Until sending is on, the address is set, and Hence has issued the secret, the task does nothing and does not mark any fact as sent.
 
 ## What is sent
 
-Each run sends at most 1,500 facts Hence has not accepted yet, 100 per request. Anything beyond that waits for the next run. Course and activity names are cut at 80 characters. A fact is sent again when its time in Moodle changes.
+Each run sends at most 1,500 facts Hence has not accepted yet, 100 per request. Anything beyond that waits for the next run. Course and activity names are cut at 80 characters. A fact is sent again when its time in Moodle changes. The database returns only new or changed facts.
 
 A fact is one of:
 
@@ -40,9 +41,13 @@ The JSON body has `site`, `sent_at`, and `evidence`. Each evidence item has `id`
 
 Hence answers `{"ok": true, "accepted": N}`. Only then does the plugin remember that fact. A refused batch stays pending and is tried on the next run.
 
+## Marketplace listing
+
+Hence sends assignment submissions, grades and the maximum grade, activity completions, course completions, and finished quiz results to Hence (`hence.today`, or another address a manager sets). Each fact carries the course, the activity, the time, and the person's permanent Hence id. The person's name is not sent. New facts are sent every 4 hours after an administrator turns **Send facts to Hence** on. Sending is off until then, and it stops when that setting is turned off or the address is emptied.
+
 ## Privacy
 
-The plugin stores the permanent Hence id for each Moodle user in `local_hence_person`. It also stores the id and time of each fact Hence has accepted, in `local_hence_sent`, so it is not sent again. That second table does not store a user id. The facts sent to Hence carry the Hence id, the course, and what happened. They do not carry the person's name.
+The plugin stores the permanent Hence id for each Moodle user in `local_hence_person`. It also stores the id and time of each fact Hence has accepted, in `local_hence_sent`, so it is not sent again. That second table does not store a user id. When a user is deleted, those sent rows are removed with the Hence id. The facts sent to Hence carry the Hence id, the course, the activity, the time, and when there is one, the grade. They do not carry the person's name.
 
 ## Support
 

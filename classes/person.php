@@ -95,8 +95,13 @@ class person {
             $found[(int) $userid] = (string) $publicid;
         }
         foreach ($userids as $userid) {
-            if (!isset($found[$userid])) {
+            if (isset($found[$userid])) {
+                continue;
+            }
+            try {
                 $found[$userid] = self::public_id($userid);
+            } catch (\moodle_exception $e) {
+                continue;
             }
         }
         return $found;

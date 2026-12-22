@@ -54,13 +54,21 @@ class sender {
      * @return array{count:int,pending:int,error:string,capped?:bool}
      */
     public static function send(): array {
+        if (!self::enabled()) {
+            self::remember(0, 'disabled');
+            return ['count' => 0, 'pending' => 0, 'error' => 'disabled'];
+        }
         $endpoint = self::endpoint();
+        if ($endpoint === '') {
+            self::remember(0, 'noendpoint');
+            return ['count' => 0, 'pending' => 0, 'error' => 'noendpoint'];
+        }
         $secret = registrar::ensure();
-        $pending = self::pending();
         if ($secret === '') {
             self::remember(0, 'notconfigured');
-            return ['count' => 0, 'pending' => count($pending), 'error' => 'notconfigured'];
+            return ['count' => 0, 'pending' => 0, 'error' => 'notconfigured'];
         }
+        $pending = self::pending();
         if (!$pending) {
             self::remember(0, '');
             return ['count' => 0, 'pending' => 0, 'error' => ''];
@@ -73,6 +81,10 @@ class sender {
         $queued = count($pending);
         $sent = 0;
         foreach (array_chunk($pending, self::MAX_FACTS) as $chunk) {
+            $chunk = self::resolvable($chunk);
+            if (!$chunk) {
+                continue;
+            }
             $error = self::post($endpoint, $secret, $chunk);
             if ($error !== '') {
                 self::remember($sent, $error);
@@ -96,44 +108,47 @@ class sender {
     }
 
     /**
-     * The saved address, or the Hence endpoint when none has been saved.
+     * Whether an administrator has turned sending on.
+     *
+     * @return bool
+     */
+    public static function enabled(): bool {
+        return (int) get_config('local_hence', 'enabled') === 1;
+    }
+
+    /**
+     * The saved Hence address. An empty value means this site does not send.
      *
      * @return string
      */
     public static function endpoint(): string {
-        $endpoint = trim((string) get_config('local_hence', 'endpoint'));
-        return $endpoint !== '' ? $endpoint : self::DEFAULT_ENDPOINT;
+        return trim((string) get_config('local_hence', 'endpoint'));
     }
 
     /**
      * Facts whose id is new, or whose time changed since the last accepted send.
      *
+     * The database returns only those rows, and only up to one run's limit.
+     *
      * @return array<int,array<string,mixed>>
      */
     public static function pending(): array {
-        global $DB;
-
-        $known = $DB->get_records_menu('local_hence_sent', null, '', 'factid, occurred');
-        // Submissions are yielded first. A plain cap would send only those and never
+        // Submissions are read first. A plain cap would send only those and never
         // reach grades, completions, or quizzes on a large site.
         $reserve = max(1, intdiv(self::MAX_PER_RUN, collector::kind_count()));
         $buckets = [];
         $extra = [];
         $more = false;
-        $seen = 0;
         foreach (['submission', 'grade', 'completion', 'coursecompletion', 'quiz'] as $kind) {
             if (function_exists('mtrace')) {
                 mtrace('Hence reading ' . $kind);
             }
-            foreach (collector::each_kind($kind) as $fact) {
-                $seen++;
-                if ($seen % 5000 === 0 && function_exists('mtrace')) {
-                    mtrace('Hence scanned ' . $seen . ' ' . $kind . ' facts');
-                }
-                $id = (string) $fact['id'];
-                if (array_key_exists($id, $known) && (int) $known[$id] === (int) $fact['occurred']) {
-                    continue;
-                }
+            $facts = collector::pending_kind($kind, self::MAX_PER_RUN + 1);
+            if (count($facts) > self::MAX_PER_RUN) {
+                $more = true;
+                $facts = array_slice($facts, 0, self::MAX_PER_RUN);
+            }
+            foreach ($facts as $fact) {
                 $factkind = (string) ($fact['kind'] ?? $kind);
                 if (count($buckets[$factkind] ?? []) < $reserve) {
                     $buckets[$factkind][] = $fact;
@@ -166,6 +181,24 @@ class sender {
             $pending[] = ['id' => '', 'occurred' => 0];
         }
         return $pending;
+    }
+
+    /**
+     * Drop facts whose Hence id cannot be resolved, so one record cannot stop the run.
+     *
+     * @param array<int,array<string,mixed>> $facts
+     * @return array<int,array<string,mixed>>
+     */
+    private static function resolvable(array $facts): array {
+        $people = person::public_ids(array_column($facts, 'userid'));
+        $ready = [];
+        foreach ($facts as $fact) {
+            $userid = (int) ($fact['userid'] ?? 0);
+            if ($userid && !empty($people[$userid]) && (string) ($fact['id'] ?? '') !== '') {
+                $ready[] = $fact;
+            }
+        }
+        return $ready;
     }
 
     /**

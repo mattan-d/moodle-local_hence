@@ -74,7 +74,6 @@ function xmldb_local_hence_upgrade($oldversion) {
     }
 
     if ($oldversion < 2026112606) {
-        \local_hence\registrar::ensure();
         upgrade_plugin_savepoint(true, 2026112606, 'local', 'hence');
     }
 
@@ -83,6 +82,13 @@ function xmldb_local_hence_upgrade($oldversion) {
             set_config('showinmenu', 0, 'local_hence');
         }
         upgrade_plugin_savepoint(true, 2026112607, 'local', 'hence');
+    }
+
+    if ($oldversion < 2026122200) {
+        if (get_config('local_hence', 'enabled') === false) {
+            set_config('enabled', 0, 'local_hence');
+        }
+        upgrade_plugin_savepoint(true, 2026122200, 'local', 'hence');
     }
 
     return true;

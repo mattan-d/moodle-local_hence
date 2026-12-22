@@ -25,13 +25,13 @@
 defined('MOODLE_INTERNAL') || die();
 
 /**
- * Point a new install at Hence. A manager can change the address later.
+ * Leave sending off until an administrator turns it on.
  *
  * @return bool
  */
 function xmldb_local_hence_install() {
+    set_config('enabled', 0, 'local_hence');
     set_config('endpoint', \local_hence\sender::DEFAULT_ENDPOINT, 'local_hence');
     set_config('showinmenu', 0, 'local_hence');
-    \local_hence\registrar::ensure();
     return true;
 }
